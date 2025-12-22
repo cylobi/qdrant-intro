@@ -181,18 +181,19 @@ class MovieProcessor:
 
         for user_id, ratings in user_ratings.items():
             # Convert to sparse vector format
-            indices = list(ratings.keys())
-            values = list(ratings.values())
+            # Convert numpy types to Python native types for Pydantic compatibility
+            indices = [int(movie_id) for movie_id in ratings.keys()]
+            values = [float(rating) for rating in ratings.values()]
 
             # Prepare payload
             payload = {
-                'user_id': user_id,
+                'user_id': int(user_id),
                 'num_ratings': len(ratings),
-                'avg_rating': np.mean(values) if values else 0,
+                'avg_rating': float(np.mean(values)) if values else 0.0,
             }
 
             sparse_vectors.append({
-                'id': user_id,
+                'id': int(user_id),
                 'sparse_vector': {
                     'indices': indices,
                     'values': values
