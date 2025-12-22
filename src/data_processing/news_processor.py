@@ -22,7 +22,7 @@ class NewsProcessor:
     articles for embedding and indexing in Qdrant.
     """
 
-    def __init__(self, raw_dir: Path = NEWS_RAW_DIR, processed_dir: Path = PROCESSED_DIR):
+    def __init__(self, raw_dir: Path = NEWS_RAW_DIR, processed_dir: Path = NEWS_PROCESSED_DIR):
         """
         Initialize the news processor.
 
