@@ -175,12 +175,13 @@ def search_similar(
     Returns:
         List of scored points
     """
-    results = client.search(
+    results = client.query_points(
         collection_name=collection_name,
-        query_vector=query_vector,
+        query=query_vector,
         limit=top_k,
-        query_filter=filters
-    )
+        query_filter=filters,
+        with_payload=True
+    ).points
 
     return results
 
@@ -209,16 +210,32 @@ def recommend_points(
     Returns:
         List of recommended points
     """
-    results = client.recommend(
-        collection_name=collection_name,
-        positive=positive,
-        negative=negative or [],
-        limit=top_k,
-        query_filter=filters,
-        using=using
-    )
-
-    return results
+    try:
+        # Try the new API first
+        results = client.recommend(
+            collection_name=collection_name,
+            positive=positive,
+            negative=negative or [],
+            limit=top_k,
+            query_filter=filters,
+            using=using,
+            with_payload=True
+        )
+        # Check if results is already a list or needs .points
+        if hasattr(results, 'points'):
+            return results.points
+        return results
+    except AttributeError:
+        # Fallback for older API
+        results = client.recommend(
+            collection_name=collection_name,
+            positive=positive,
+            negative=negative or [],
+            limit=top_k,
+            query_filter=filters,
+            using=using
+        )
+        return results
 
 
 def get_collection_info(client: QdrantClient, collection_name: str) -> Dict[str, Any]:
