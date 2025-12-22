@@ -86,22 +86,24 @@ class NewsProcessor:
         print(f"  Removed {initial_count - len(self.df)} duplicates")
 
         # Remove rows with missing critical fields
-        self.df = self.df.dropna(subset=['title', 'content'])
-        print(f"  Removed rows with missing title/content")
-
-        # Fill missing descriptions with content preview
-        if 'description' in self.df.columns:
-            self.df['description'] = self.df['description'].fillna(
-                self.df['content'].str[:200] + '...'
-            )
+        # Use 'description' as the main content field (BBC News dataset)
+        self.df = self.df.dropna(subset=['title', 'description'])
+        print(f"  Removed rows with missing title/description")
 
         # Clean text fields
-        for col in ['title', 'content', 'description']:
+        for col in ['title', 'description']:
             if col in self.df.columns:
                 self.df[col] = self.df[col].str.strip()
 
-        # Add word count
-        self.df['word_count'] = self.df['content'].str.split().str.len()
+        # Rename pubDate to published_date for consistency
+        if 'pubDate' in self.df.columns:
+            self.df['published_date'] = self.df['pubDate']
+
+        # Add word count based on description
+        self.df['word_count'] = self.df['description'].str.split().str.len()
+
+        # Add content column as alias to description for compatibility
+        self.df['content'] = self.df['description']
 
         print(f"✓ Cleaned data: {len(self.df)} articles remaining")
 
@@ -170,23 +172,31 @@ class NewsProcessor:
             payload = {
                 'id': idx,
                 'title': row['title'],
-                'content': row['content'][:1000],  # Truncate for payload
-                'category': row.get('category', 'unknown'),
+                'content': str(row['content'])[:1000] if pd.notna(row.get('content')) else '',  # Truncate for payload
                 'word_count': row.get('word_count', 0)
             }
 
-            # Add optional fields
-            if 'description' in row and pd.notna(row['description']):
-                payload['description'] = row['description']
+            # Add category if available (from sample data), otherwise use 'news'
+            if 'category' in row and pd.notna(row['category']):
+                payload['category'] = row['category']
+            else:
+                payload['category'] = 'news'  # Default category for BBC News
 
+            # Add published date
             if 'published_date' in row and pd.notna(row['published_date']):
                 payload['published_date'] = str(row['published_date'])
             else:
-                # Use a default date for demo
                 payload['published_date'] = "2024-01-01"
 
-            if 'url' in row and pd.notna(row['url']):
+            # Add URL from 'link' column (BBC News dataset)
+            if 'link' in row and pd.notna(row['link']):
+                payload['url'] = row['link']
+            elif 'url' in row and pd.notna(row['url']):
                 payload['url'] = row['url']
+
+            # Add description if different from content
+            if 'description' in row and pd.notna(row['description']) and row.get('description') != row.get('content'):
+                payload['description'] = str(row['description'])[:500]
 
             articles.append({
                 'text': text,
