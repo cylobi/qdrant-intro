@@ -234,13 +234,19 @@ def get_collection_info(client: QdrantClient, collection_name: str) -> Dict[str,
     """
     info = client.get_collection(collection_name)
 
-    return {
+    result = {
         "name": collection_name,
         "points_count": info.points_count,
-        "vectors_count": info.vectors_count,
-        "indexed_vectors_count": info.indexed_vectors_count,
         "status": info.status,
     }
+
+    # Add optional attributes if they exist
+    if hasattr(info, 'vectors_count'):
+        result["vectors_count"] = info.vectors_count
+    if hasattr(info, 'indexed_vectors_count'):
+        result["indexed_vectors_count"] = info.indexed_vectors_count
+
+    return result
 
 
 def delete_collection(client: QdrantClient, collection_name: str) -> None:
