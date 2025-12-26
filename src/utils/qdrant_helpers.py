@@ -254,9 +254,12 @@ def recommend_points(
         List of recommended points
     """
     # Retrieve positive example vectors
+    # Convert to Python ints to avoid Pydantic validation errors with numpy types
+    positive_ids = [int(pid) for pid in positive[:10]]
+
     positive_points = client.retrieve(
         collection_name=collection_name,
-        ids=positive[:10],  # Limit to avoid too many requests
+        ids=positive_ids,
         with_vectors=[using]
     )
 
