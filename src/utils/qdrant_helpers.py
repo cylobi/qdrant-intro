@@ -9,6 +9,7 @@ from typing import List, Dict, Optional, Any
 from qdrant_client import QdrantClient, models
 from qdrant_client.http.models import Distance, VectorParams
 from tqdm import tqdm
+import numpy as np
 
 from src.config import (
     QDRANT_URL,
@@ -237,6 +238,9 @@ def recommend_points(
     """
     Get recommendations based on positive and negative examples.
 
+    This is a workaround implementation since the recommend API has changed.
+    For sparse vectors, we retrieve the positive examples and aggregate them.
+
     Args:
         client: Qdrant client instance
         collection_name: Name of the collection
@@ -249,32 +253,43 @@ def recommend_points(
     Returns:
         List of recommended points
     """
-    try:
-        # Try the new API first
-        results = client.recommend(
-            collection_name=collection_name,
-            positive=positive,
-            negative=negative or [],
-            limit=top_k,
-            query_filter=filters,
-            using=using,
-            with_payload=True
-        )
-        # Check if results is already a list or needs .points
-        if hasattr(results, 'points'):
-            return results.points
-        return results
-    except AttributeError:
-        # Fallback for older API
-        results = client.recommend(
-            collection_name=collection_name,
-            positive=positive,
-            negative=negative or [],
-            limit=top_k,
-            query_filter=filters,
-            using=using
-        )
-        return results
+    # Retrieve positive example vectors
+    positive_points = client.retrieve(
+        collection_name=collection_name,
+        ids=positive[:10],  # Limit to avoid too many requests
+        with_vectors=[using]
+    )
+
+    # Aggregate sparse vectors from positive examples
+    aggregated_indices = {}
+
+    for point in positive_points:
+        if hasattr(point, 'vector') and point.vector and using in point.vector:
+            sparse_vec = point.vector[using]
+            for idx, val in zip(sparse_vec.indices, sparse_vec.values):
+                if idx not in aggregated_indices:
+                    aggregated_indices[idx] = []
+                aggregated_indices[idx].append(val)
+
+    # Average the values for each index
+    query_indices = list(aggregated_indices.keys())
+    query_values = [np.mean(vals) for vals in aggregated_indices.values()]
+
+    # Perform sparse vector search
+    results = search_sparse_similar(
+        client,
+        collection_name,
+        query_indices=query_indices,
+        query_values=query_values,
+        top_k=top_k + len(positive),  # Get extra to filter out positive examples
+        filters=filters,
+        using=using
+    )
+
+    # Filter out the positive examples themselves
+    filtered_results = [r for r in results if r.id not in positive]
+
+    return filtered_results[:top_k]
 
 
 def get_collection_info(client: QdrantClient, collection_name: str) -> Dict[str, Any]:
