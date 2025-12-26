@@ -186,6 +186,45 @@ def search_similar(
     return results
 
 
+def search_sparse_similar(
+    client: QdrantClient,
+    collection_name: str,
+    query_indices: List[int],
+    query_values: List[float],
+    top_k: int = 10,
+    filters: Optional[models.Filter] = None,
+    using: str = "ratings"
+) -> List[models.ScoredPoint]:
+    """
+    Search for similar points using sparse vectors.
+
+    Args:
+        client: Qdrant client instance
+        collection_name: Name of the collection
+        query_indices: Sparse vector indices
+        query_values: Sparse vector values
+        top_k: Number of results to return
+        filters: Optional filters to apply
+        using: Name of the sparse vector to use
+
+    Returns:
+        List of scored points
+    """
+    results = client.query_points(
+        collection_name=collection_name,
+        query=models.SparseVector(
+            indices=query_indices,
+            values=query_values
+        ),
+        using=using,
+        limit=top_k,
+        query_filter=filters,
+        with_payload=True
+    ).points
+
+    return results
+
+
 def recommend_points(
     client: QdrantClient,
     collection_name: str,
