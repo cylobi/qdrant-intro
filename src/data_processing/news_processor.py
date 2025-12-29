@@ -105,6 +105,41 @@ class NewsProcessor:
         # Add content column as alias to description for compatibility
         self.df['content'] = self.df['description']
 
+        # Extract category from URL (BBC News URLs: /news/{category}-{id})
+        if 'link' in self.df.columns:
+            # Extract category from URL pattern
+            self.df['category'] = self.df['link'].str.extract(r'/news/([a-z-]+)-\d+')[0]
+
+            # Map categories to simpler, more consistent names
+            # Keep first part of hyphenated categories (e.g., "world-europe" -> "world")
+            def simplify_category(cat):
+                if pd.isna(cat):
+                    return 'news'
+
+                # Get first part if hyphenated
+                first_part = cat.split('-')[0]
+
+                # Map to standard categories
+                category_map = {
+                    'world': 'world',
+                    'uk': 'uk',
+                    'business': 'business',
+                    'sport': 'sports',
+                    'entertainment': 'entertainment',
+                    'technology': 'tech',
+                    'science': 'science',
+                    'health': 'health',
+                    'education': 'education',
+                    'politics': 'politics'
+                }
+
+                return category_map.get(first_part, 'news')
+
+            self.df['category'] = self.df['category'].apply(simplify_category)
+
+            print(f"  Extracted categories from URLs")
+            print(f"  Categories found: {self.df['category'].value_counts().to_dict()}")
+
         print(f"✓ Cleaned data: {len(self.df)} articles remaining")
 
         return self.df
