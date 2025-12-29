@@ -10,6 +10,7 @@ FastEmbed with SPLADE model.
 """
 
 import requests
+import time
 from typing import List, Optional, Union
 from tqdm import tqdm
 
@@ -28,7 +29,9 @@ class BGE_M3_Embedder:
         self,
         ollama_host: str = OLLAMA_HOST,
         model: str = OLLAMA_MODEL,
-        timeout: int = 60
+        timeout: int = 120,
+        max_retries: int = 3,
+        retry_delay: float = 1.0
     ):
         """
         Initialize the BGE-M3 embedder.
@@ -37,15 +40,19 @@ class BGE_M3_Embedder:
             ollama_host: URL of the Ollama API server
             model: Name of the model to use (default: bge-m3)
             timeout: Request timeout in seconds
+            max_retries: Maximum number of retries for failed requests
+            retry_delay: Initial delay between retries in seconds (exponential backoff)
         """
         self.ollama_host = ollama_host
         self.model = model
         self.timeout = timeout
+        self.max_retries = max_retries
+        self.retry_delay = retry_delay
         self.embedding_dim = BGE_M3_DIMENSION
 
     def get_dense_embedding(self, text: str) -> List[float]:
         """
-        Generate a dense embedding for a single text.
+        Generate a dense embedding for a single text with retry logic.
 
         Args:
             text: Input text to embed
@@ -54,60 +61,131 @@ class BGE_M3_Embedder:
             List of floats representing the dense embedding
 
         Raises:
-            requests.RequestException: If the API request fails
+            RuntimeError: If the API request fails after all retries
         """
-        try:
-            response = requests.post(
-                f"{self.ollama_host}/api/embeddings",
-                json={
-                    "model": self.model,
-                    "prompt": text
-                },
-                timeout=self.timeout
-            )
-            response.raise_for_status()
-            embedding = response.json()["embedding"]
+        last_error = None
 
-            # Validate embedding dimension
-            if len(embedding) != self.embedding_dim:
-                print(f"Warning: Expected embedding dimension {self.embedding_dim}, got {len(embedding)}")
+        for attempt in range(self.max_retries):
+            try:
+                response = requests.post(
+                    f"{self.ollama_host}/api/embed",
+                    json={
+                        "model": self.model,
+                        "input": text
+                    },
+                    timeout=self.timeout
+                )
+                response.raise_for_status()
+                # The API returns embeddings array even for single input
+                embedding = response.json()["embeddings"][0]
 
-            return embedding
+                # Validate embedding dimension
+                if len(embedding) != self.embedding_dim:
+                    print(f"Warning: Expected embedding dimension {self.embedding_dim}, got {len(embedding)}")
 
-        except requests.RequestException as e:
-            raise RuntimeError(f"Failed to generate embedding: {e}")
+                return embedding
+
+            except requests.RequestException as e:
+                last_error = e
+
+                # Check if it's a 503 (service unavailable) or timeout
+                if isinstance(e, requests.HTTPError) and e.response.status_code == 503:
+                    if attempt < self.max_retries - 1:
+                        # Exponential backoff: 1s, 2s, 4s, etc.
+                        delay = self.retry_delay * (2 ** attempt)
+                        time.sleep(delay)
+                        continue
+                elif isinstance(e, requests.Timeout):
+                    if attempt < self.max_retries - 1:
+                        delay = self.retry_delay * (2 ** attempt)
+                        time.sleep(delay)
+                        continue
+
+                # For other errors or last attempt, raise immediately
+                raise RuntimeError(f"Failed to generate embedding: {e}")
+
+        # If we exhausted all retries
+        raise RuntimeError(f"Failed to generate embedding after {self.max_retries} attempts: {last_error}")
 
     def get_dense_embeddings_batch(
         self,
         texts: List[str],
-        batch_size: int = 32,
+        batch_size: int = 50,
         show_progress: bool = True
     ) -> List[List[float]]:
         """
-        Generate dense embeddings for multiple texts.
+        Generate dense embeddings for multiple texts using batch API.
 
         Args:
             texts: List of input texts to embed
-            batch_size: Number of texts to process at once (not used for Ollama, kept for API compatibility)
+            batch_size: Number of texts to process in each batch request (default 50)
             show_progress: Whether to display a progress bar
 
         Returns:
             List of embeddings, one for each input text
         """
-        embeddings = []
+        all_embeddings = []
+        num_batches = (len(texts) + batch_size - 1) // batch_size
 
-        iterator = tqdm(texts, desc="Generating embeddings") if show_progress else texts
+        # Create progress bar
+        pbar = tqdm(total=len(texts), desc="Generating embeddings") if show_progress else None
 
-        for text in iterator:
-            try:
-                embedding = self.get_dense_embedding(text)
-                embeddings.append(embedding)
-            except Exception as e:
-                print(f"Error embedding text: {text[:50]}... - {e}")
-                # Return zero vector as fallback
-                embeddings.append([0.0] * self.embedding_dim)
+        for batch_idx in range(num_batches):
+            start_idx = batch_idx * batch_size
+            end_idx = min(start_idx + batch_size, len(texts))
+            batch_texts = texts[start_idx:end_idx]
 
-        return embeddings
+            # Try to embed the batch with retry logic
+            for attempt in range(self.max_retries):
+                try:
+                    response = requests.post(
+                        f"{self.ollama_host}/api/embed",
+                        json={
+                            "model": self.model,
+                            "input": batch_texts  # Array of texts for batch embedding
+                        },
+                        timeout=self.timeout
+                    )
+                    response.raise_for_status()
+                    batch_embeddings = response.json()["embeddings"]
+
+                    # Validate we got the right number of embeddings
+                    if len(batch_embeddings) != len(batch_texts):
+                        raise RuntimeError(
+                            f"Expected {len(batch_texts)} embeddings, got {len(batch_embeddings)}"
+                        )
+
+                    all_embeddings.extend(batch_embeddings)
+
+                    if pbar:
+                        pbar.update(len(batch_texts))
+
+                    break  # Success, exit retry loop
+
+                except requests.RequestException as e:
+                    if attempt < self.max_retries - 1:
+                        # Retry with exponential backoff for 503 or timeout
+                        if (isinstance(e, requests.HTTPError) and e.response.status_code == 503) or \
+                           isinstance(e, requests.Timeout):
+                            delay = self.retry_delay * (2 ** attempt)
+                            if pbar:
+                                pbar.write(f"Batch {batch_idx+1}/{num_batches} failed, retrying in {delay}s...")
+                            time.sleep(delay)
+                            continue
+
+                    # Failed after all retries, use zero vectors for this batch
+                    print(f"\nError embedding batch {batch_idx+1}/{num_batches}: {e}")
+                    print(f"Using zero vectors for {len(batch_texts)} texts")
+                    all_embeddings.extend([[0.0] * self.embedding_dim] * len(batch_texts))
+
+                    if pbar:
+                        pbar.update(len(batch_texts))
+                    break
+
+        if pbar:
+            pbar.close()
+
+        return all_embeddings
 
     def test_connection(self) -> bool:
         """
